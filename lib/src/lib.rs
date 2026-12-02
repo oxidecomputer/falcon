@@ -782,22 +782,11 @@ impl Runner {
         // Destroy images
         info!(self.log, "destroying images");
 
-        if cfg!(target_os = "linux") {
-            let dir = linux::topo_dir(&self.dataset, &self.deployment.name);
-            match fs::remove_dir_all(&dir) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(Error::IO(e));
-                }
-                _ => {}
-            }
-        } else {
-            // destroy any zvol backed images
-            let img_dir =
-                format!("{}/topo/{}", self.dataset, self.deployment.name);
-            Command::new(ZFS_BIN)
-                .args(["destroy", "-r", img_dir.as_ref()])
-                .output()?;
-        }
+        // destroy any zvol backed images
+        let img_dir = format!("{}/topo/{}", self.dataset, self.deployment.name);
+        Command::new(ZFS_BIN)
+            .args(["destroy", "-r", img_dir.as_ref()])
+            .output()?;
 
         // destroy any file backed images
         let img_dir = format!("/var/falcon/dsk/{}", self.deployment.name);
@@ -1089,24 +1078,12 @@ impl Node {
             }),
         );
 
-        let backing = if cfg!(target_os = "linux") {
-            // There are no zvols here: either backing is a file
-            info!(log, "copying backing image for {}", self.name);
-            linux::create_backing(
-                &self.dataset,
-                &self.image,
-                deployment_name,
-                &self.name,
-                self.reserved,
-            )?
-        } else {
-            match self.primary_disk_backing {
-                PrimaryDiskBacking::Zvol => {
-                    self.create_zvol_backing(deployment_name)?
-                }
-                PrimaryDiskBacking::File => {
-                    self.create_file_backing(log, deployment_name)?
-                }
+        let backing = match self.primary_disk_backing {
+            PrimaryDiskBacking::Zvol => {
+                self.create_zvol_backing(deployment_name)?
+            }
+            PrimaryDiskBacking::File => {
+                self.create_file_backing(log, deployment_name)?
             }
         };
         let main_disk_key = self.create_blockdev(backing);
@@ -1250,17 +1227,6 @@ impl Node {
     }
 
     async fn try_ensure_base_image(&self, log: &Logger) -> Result<(), Error> {
-        if cfg!(target_os = "linux") {
-            let image = linux::image_path(&self.dataset, &self.image);
-            if Path::new(&image).exists() {
-                return Ok(());
-            }
-            info!(
-                log,
-                "base image {image} does not exist, attempting to install"
-            );
-            return self.try_install_base_image(log).await;
-        }
         match Command::new(ZFS_BIN)
             .args([
                 "list",
@@ -1289,15 +1255,6 @@ impl Node {
         self.try_download_base_image(log, iname.as_str(), path.as_str())
             .await?;
         let fsize = Self::try_extract_image(log, path.as_str(), extracted)?;
-        if cfg!(target_os = "linux") {
-            let image = linux::image_path(&self.dataset, &self.image);
-            if let Some(dir) = Path::new(&image).parent() {
-                fs::create_dir_all(dir)?;
-            }
-            info!(log, "installing image at {image}");
-            fs::copy(extracted, &image)?;
-            return Ok(());
-        }
         self.try_create_zfs_volume_for_image(log, fsize, extracted)?;
         Ok(())
     }
@@ -1334,10 +1291,9 @@ impl Node {
 
         info!(log, "copying image data to zvol");
         let source = std::fs::File::open(source)?;
-        let dst = OpenOptions::new().write(true).open(format!(
-            "/dev/zvol/rdsk/{}/img/{}",
-            self.dataset, self.image
-        ))?;
+        let dst = OpenOptions::new()
+            .write(true)
+            .open(linux::zvol_dev("rdsk", &zpath)?)?;
         let pb = new_progress_bar();
         pb.inc_length(dst.metadata().context("zvol dst metadata")?.len());
         let mut dst = BufWriter::with_capacity(1024 * 1024, dst);
@@ -1469,12 +1425,7 @@ impl Node {
             return Err(Error::Zfs(String::from_utf8(out.stderr)?));
         }
 
-        let zvol = format!(
-            "/dev/zvol/rdsk/{}/topo/{}/{}",
-            self.dataset, deployment_name, self.name,
-        );
-
-        Ok(zvol)
+        linux::zvol_dev("rdsk", &dest)
     }
 
     fn create_file_backing(
@@ -1490,8 +1441,10 @@ impl Node {
             return Err(Error::IO(e));
         }
         let backing = format!("{}/{}", dir, self.name);
-        let source_zvol =
-            format!("/dev/zvol/dsk/{}/img/{}@base", self.dataset, self.image);
+        let source_zvol = linux::zvol_dev(
+            "dsk",
+            &format!("{}/img/{}@base", self.dataset, self.image),
+        )?;
 
         info!(log, "copying backing image for {}", self.name);
         let dd_if = format!("if={source_zvol}");
@@ -2079,7 +2032,6 @@ pub(crate) async fn launch_vm(
 pub(crate) fn dataset() -> String {
     match std::env::var("FALCON_DATASET") {
         Ok(s) if !s.is_empty() => s,
-        _ if cfg!(target_os = "linux") => linux::DEFAULT_DATASET.to_string(),
         _ => {
             // Check if fpool/falcon exists
             if std::process::Command::new("zfs")

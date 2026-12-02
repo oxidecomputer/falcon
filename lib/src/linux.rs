@@ -1,8 +1,8 @@
 //! Host-side plumbing for running a topology on Linux.
 //!
-//! On illumos, falcon builds links from simnets and vnics, and node disks from
-//! ZFS clones. A Linux host can't, so the same topology is built from
-//! tap devices and sparse file copies:
+//! On illumos, falcon builds links from simnets and vnics. A Linux host has
+//! neither, so the same topology is built from tap devices. Node disks are
+//! ZFS clones on both hosts.
 //!
 //! - A viona endpoint is a multi-queue tap, which propolis attaches to through
 //!   vhost-net.
@@ -11,11 +11,11 @@
 //! - A SoftNPU endpoint facing a viona endpoint uses that endpoint's tap
 //!   directly. Two SoftNPU endpoints are joined by a veth pair.
 //! - An external link is a macvtap on the host interface.
-//! - Images are raw files under the dataset directory, and a node's disk is a
-//!   sparse copy of its image.
+//! - A zvol has one device node, `/dev/zvol/<name>`, which udev creates after
+//!   the volume exists.
 //!
 //! Linux limits interface names to 15 bytes, so links get short hashed names
-//! and carry the descriptive name as their alias (`ip link show`).
+//! and have the descriptive name as their alias (`ip link show`).
 
 use std::process::Command;
 
@@ -26,10 +26,7 @@ use crate::error::Error;
 const IP_BIN: &str = "ip";
 const TC_BIN: &str = "tc";
 const SYSCTL_BIN: &str = "sysctl";
-const CP_BIN: &str = "cp";
-
-/// Directory holding images and node disks when `FALCON_DATASET` is unset.
-pub(crate) const DEFAULT_DATASET: &str = "/var/falcon";
+const UDEVADM_BIN: &str = "udevadm";
 
 fn run(bin: &str, args: &[&str]) -> Result<(), Error> {
     let out = Command::new(bin)
@@ -158,38 +155,20 @@ pub(crate) fn default_route_ifx() -> Option<String> {
     words.next().map(str::to_string)
 }
 
-/// Path of the raw file holding the base image `image`.
-pub(crate) fn image_path(dataset: &str, image: &str) -> String {
-    format!("{dataset}/img/{image}.raw")
-}
-
-/// Directory holding the node disks of a deployment.
-pub(crate) fn topo_dir(dataset: &str, deployment: &str) -> String {
-    format!("{dataset}/topo/{deployment}")
-}
-
-/// Give a node its disk: a sparse copy of the base image, grown to at least
-/// `reserved_gb`. Returns the path of the disk.
-pub(crate) fn create_backing(
-    dataset: &str,
-    image: &str,
-    deployment: &str,
-    node: &str,
-    reserved_gb: usize,
-) -> Result<String, Error> {
-    let dir = topo_dir(dataset, deployment);
-    std::fs::create_dir_all(&dir)?;
-    let source = image_path(dataset, image);
-    let backing = format!("{dir}/{node}.raw");
-    run(
-        CP_BIN,
-        &["--reflink=auto", "--sparse=always", &source, &backing],
-    )?;
-
-    let file = std::fs::OpenOptions::new().write(true).open(&backing)?;
-    let want = (reserved_gb as u64) << 30;
-    if file.metadata()?.len() < want {
-        file.set_len(want)?;
+/// Device node of the zvol or snapshot `name`. illumos has a raw (`rdsk`) and
+/// a block (`dsk`) node per volume whereas Linux has one.
+pub(crate) fn zvol_dev(kind: &str, name: &str) -> Result<String, Error> {
+    if !cfg!(target_os = "linux") {
+        return Ok(format!("/dev/zvol/{kind}/{name}"));
     }
-    Ok(backing)
+    // udev creates the node some time after the zfs command returns
+    let dev = format!("/dev/zvol/{name}");
+    let _ = Command::new(UDEVADM_BIN).arg("settle").output();
+    for _ in 0..100 {
+        if std::path::Path::new(&dev).exists() {
+            return Ok(dev);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(Error::Exec(format!("{dev} did not appear")))
 }
