@@ -9,7 +9,6 @@ anyhow.workspace = true
 zone.workspace = true
 regex.workspace = true
 smf.workspace = true
-libnet.workspace = true
 uuid.workspace = true
 serde.workspace = true
 ron.workspace = true
@@ -36,6 +35,10 @@ sha2.workspace = true
 base16ct.workspace = true
 oxnet.workspace = true
 serde_json.workspace = true
+
+# netadm-sys links against illumos system libraries
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+libnet.workspace = true
 
 [dev-dependencies]
 camino-tempfile.workspace = true

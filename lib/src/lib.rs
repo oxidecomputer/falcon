@@ -4,7 +4,11 @@
 
 // Copyright 2022 Oxide Computer Company
 
-#[cfg(test)]
+// Built everywhere, but its link helpers are only called on Linux
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux;
+// The tests drive illumos datalinks directly
+#[cfg(all(test, not(target_os = "linux")))]
 mod test;
 mod util;
 
@@ -24,6 +28,7 @@ use futures::StreamExt;
 use imgsrv::{Assets, ImgServerConfig};
 use indicatif::{ProgressBar, ProgressStyle};
 use ovmf::ensure_ovmf_fd;
+#[cfg(not(target_os = "linux"))]
 use oxnet::{IpNet, Ipv4Net};
 use propolis::ensure_propolis_binary;
 pub use propolis_client::instance_spec::SmbiosType1Input;
@@ -43,7 +48,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::convert::TryInto;
 use std::fs::{self, OpenOptions};
 use std::io::BufWriter;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+#[cfg(not(target_os = "linux"))]
+use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Command;
@@ -95,6 +102,7 @@ pub const DEFAULT_FALCON_DIR: &str = ".falcon";
 pub const DEFAULT_PROPOLIS_RELATIVE_PATH: &str = "bin/propolis-server";
 pub const DEFAULT_PROPOLIS_SERVER: &str = ".falcon/bin/propolis-server";
 const ZFS_BIN: &str = "/usr/sbin/zfs";
+#[cfg(not(target_os = "linux"))]
 const DLADM_BIN: &str = "/usr/sbin/dladm";
 const DD_BIN: &str = "/usr/bin/dd";
 const RM_BIN: &str = "/usr/bin/rm";
@@ -579,11 +587,15 @@ impl Runner {
     /// add the datalink underpinning the nexthop interface as an external link
     /// for the specified node.
     pub fn default_ext_link(&mut self, n: NodeRef) -> Result<(), Error> {
-        let rt = libnet::get_route(
+        #[cfg(target_os = "linux")]
+        let ifx = linux::default_route_ifx();
+        #[cfg(not(target_os = "linux"))]
+        let ifx = libnet::get_route(
             IpNet::V4(Ipv4Net::new_unchecked(Ipv4Addr::new(0, 0, 0, 0), 0)),
             None,
-        )?;
-        let ifx = rt.ifx.ok_or(Error::NoInterfaceForDefaultRoute)?;
+        )?
+        .ifx;
+        let ifx = ifx.ok_or(Error::NoInterfaceForDefaultRoute)?;
         debug!(self.log, "using default route interface {ifx}");
         self.ext_link(&ifx, n);
         Ok(())
@@ -671,6 +683,14 @@ impl Runner {
         // We need to ensure the propolis-server binary is present and valid unless
         // the user has explicitly pointed to a binary, then they are responsible.
         if self.custom_propolis_binary.is_none() {
+            if cfg!(target_os = "linux") {
+                // The published propolis-server is built for illumos
+                return Err(Error::Exec(
+                    "a propolis-server built for Linux must be supplied \
+                     with set_propolis_binary"
+                        .into(),
+                ));
+            }
             ensure_propolis_binary(
                 // Tied to cargo dependency, see build.rs for details.
                 PROPOLIS_REV,
@@ -759,16 +779,27 @@ impl Runner {
     }
 
     pub fn net_destroy(&self) -> Result<(), Error> {
+        // On Linux every link is tried and the first failure is returned at
+        // the end. illumos stops at the first failure.
+        let mut failed = None;
+        let mut keep_going = |res: Result<(), Error>| match res {
+            Err(e) if cfg!(target_os = "linux") => {
+                failed.get_or_insert(e);
+                Ok(())
+            }
+            other => other,
+        };
+
         info!(self.log, "destroying links");
         for l in self.deployment.links.iter() {
-            l.destroy(self)?;
+            keep_going(l.destroy(self))?;
         }
 
         info!(self.log, "destroying external links");
         for l in self.deployment.ext_links.iter() {
-            l.destroy(self)?;
+            keep_going(l.destroy(self))?;
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// Tear down all the nodes, followed by the links and the ZFS pool
@@ -782,7 +813,17 @@ impl Runner {
             n.destroy(self)?;
         }
 
-        self.net_destroy()?;
+        // The first failure to remove something. The steps after it still
+        // run, so that one stuck link or busy disk does not leave the rest of
+        // the deployment behind.
+        let mut failed = None;
+        if let Err(e) = self.net_destroy() {
+            // illumos stops at a link which cannot be removed.
+            if !cfg!(target_os = "linux") {
+                return Err(e);
+            }
+            failed = Some(e);
+        }
 
         // Destroy images
         info!(self.log, "destroying images");
@@ -803,7 +844,7 @@ impl Runner {
         info!(self.log, "destroying workspace at {}", self.falcon_dir);
         self.clean_workspace()?;
 
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     fn clean_workspace(&self) -> Result<(), Error> {
@@ -917,6 +958,7 @@ impl Deployment {
         }
     }
 
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     fn simnet_link_name(&self, e: &Endpoint) -> String {
         format!(
             "{}_{}_{}_sim{}",
@@ -927,7 +969,9 @@ impl Deployment {
         )
     }
 
-    fn vnic_link_name(&self, e: &Endpoint) -> String {
+    /// Descriptive name of the link backing an endpoint. On illumos this is
+    /// the name of its vnic.
+    fn vnic_descriptive_name(&self, e: &Endpoint) -> String {
         format!(
             "{}_{}_{}_vnic{}",
             self.name,
@@ -935,6 +979,35 @@ impl Deployment {
             e.kind.designator(),
             e.index,
         )
+    }
+
+    fn vnic_link_name(&self, e: &Endpoint) -> String {
+        let name = self.vnic_descriptive_name(e);
+        if cfg!(target_os = "linux") {
+            // Interface names are limited to 15 bytes there
+            linux::link_name(&name)
+        } else {
+            name
+        }
+    }
+
+    /// Name of the host link a node's device attaches to for an endpoint of a
+    /// link between nodes.
+    fn endpoint_backing_name(&self, l: &Link, e: &Endpoint) -> String {
+        if cfg!(target_os = "linux")
+            && matches!(e.kind, EndpointKind::SoftNPU(_))
+        {
+            // A SoftNPU port facing a viona NIC sends and receives on that
+            // NIC's tap.
+            if let Some(peer) = l
+                .endpoints
+                .iter()
+                .find(|peer| matches!(peer.kind, EndpointKind::Viona(_)))
+            {
+                return self.vnic_link_name(peer);
+            }
+        }
+        self.vnic_link_name(e)
     }
 
     async fn nodes_preflight(
@@ -947,7 +1020,7 @@ impl Deployment {
         for l in &self.links {
             for e in &l.endpoints {
                 endpoints.push(NodeEndpoint {
-                    vnic_name: self.vnic_link_name(e),
+                    vnic_name: self.endpoint_backing_name(l, e),
                     endpoint: e.clone(),
                 });
             }
@@ -1283,10 +1356,9 @@ impl Node {
 
         info!(log, "copying image data to zvol");
         let source = std::fs::File::open(source)?;
-        let dst = OpenOptions::new().write(true).open(format!(
-            "/dev/zvol/rdsk/{}/img/{}",
-            self.dataset, self.image
-        ))?;
+        let dst = OpenOptions::new()
+            .write(true)
+            .open(linux::zvol_dev("rdsk", &zpath)?)?;
         let pb = new_progress_bar();
         pb.inc_length(dst.metadata().context("zvol dst metadata")?.len());
         let mut dst = BufWriter::with_capacity(1024 * 1024, dst);
@@ -1420,12 +1492,7 @@ impl Node {
             return Err(Error::Zfs(String::from_utf8(out.stderr)?));
         }
 
-        let zvol = format!(
-            "/dev/zvol/rdsk/{}/topo/{}/{}",
-            self.dataset, deployment_name, self.name,
-        );
-
-        Ok(zvol)
+        linux::zvol_dev("rdsk", &dest)
     }
 
     fn create_file_backing(
@@ -1441,8 +1508,17 @@ impl Node {
             return Err(Error::IO(e));
         }
         let backing = format!("{}/{}", dir, self.name);
-        let source_zvol =
-            format!("/dev/zvol/dsk/{}/img/{}@base", self.dataset, self.image);
+        let image = format!("{}/img/{}", self.dataset, self.image);
+        // Linux makes no device nodes for a volume's snapshots unless asked.
+        if cfg!(target_os = "linux") {
+            let out = Command::new(ZFS_BIN)
+                .args(["set", "snapdev=visible", image.as_str()])
+                .output()?;
+            if !out.status.success() {
+                return Err(Error::Zfs(String::from_utf8(out.stderr)?));
+            }
+        }
+        let source_zvol = linux::zvol_dev("dsk", &format!("{image}@base"))?;
 
         info!(log, "copying backing image for {}", self.name);
         let dd_if = format!("if={source_zvol}");
@@ -1605,6 +1681,11 @@ impl Node {
             }
         };
 
+        if cfg!(target_os = "linux") {
+            // A KVM guest is gone once its propolis-server is
+            return Ok(());
+        }
+
         // destroy bhyve vm
         let vm_arg = format!("--vm={}", uuid);
         match Command::new("bhyvectl")
@@ -1623,7 +1704,61 @@ impl Node {
 }
 
 impl Link {
+    /// Build the link from taps (or, between two SoftNPU ports, a veth pair).
+    #[cfg(target_os = "linux")]
+    fn create_linux(&self, r: &Runner) -> Result<(), Error> {
+        let d = &r.deployment;
+        let names: Vec<(String, String)> = self
+            .endpoints
+            .iter()
+            .map(|e| (d.vnic_link_name(e), d.vnic_descriptive_name(e)))
+            .collect();
+
+        let mut taps = Vec::new();
+        for (e, (name, alias)) in self.endpoints.iter().zip(names.iter()) {
+            if let EndpointKind::Viona(mac) = &e.kind {
+                let mac = match mac {
+                    Some(mac) => Some(
+                        mac.split(':')
+                            .map(|p| u8::from_str_radix(p, 16))
+                            .collect::<Result<Vec<u8>, _>>()?,
+                    ),
+                    None => None,
+                };
+                info!(r.log, "creating tap '{name}' for {alias}");
+                linux::create_tap(name, alias, mac.as_deref())?;
+                taps.push(name.as_str());
+            }
+        }
+
+        match taps.as_slice() {
+            [a, b] => linux::wire(a, b)?,
+            // The SoftNPU end attaches to the tap itself
+            [_] => {}
+            _ => {
+                info!(
+                    r.log,
+                    "creating veth pair '{}' and '{}'", names[0].0, names[1].0
+                );
+                linux::create_veth(
+                    (&names[0].0, &names[0].1),
+                    (&names[1].0, &names[1].1),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     fn create(&self, r: &Runner) -> Result<(), Error> {
+        #[cfg(target_os = "linux")]
+        return self.create_linux(r);
+        #[cfg(not(target_os = "linux"))]
+        return self.create_native(r);
+    }
+
+    /// Build the link from a pair of peered simnets, each with a vnic.
+    #[cfg(not(target_os = "linux"))]
+    fn create_native(&self, r: &Runner) -> Result<(), Error> {
         let d = &r.deployment;
 
         // create interfaces
@@ -1698,6 +1833,22 @@ impl Link {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    fn destroy(&self, r: &Runner) -> Result<(), Error> {
+        // Both ends are tried, and the first failure is returned.
+        let mut failed = None;
+        for e in self.endpoints.iter() {
+            let name = r.deployment.vnic_link_name(e);
+            info!(r.log, "destroying link {name}");
+            if let Err(err) = linux::delete_link(&name) {
+                error!(r.log, "failed to destroy link {name}: {err}");
+                failed.get_or_insert(err);
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn destroy(&self, r: &Runner) -> Result<(), Error> {
         let d = &r.deployment;
 
@@ -1728,6 +1879,25 @@ impl ExtLink {
         }
 
         let vnic_name = r.deployment.vnic_link_name(&self.endpoint);
+        #[cfg(target_os = "linux")]
+        info!(r.log, "creating external link {}", &vnic_name);
+        #[cfg(target_os = "linux")]
+        return linux::create_macvtap(
+            &vnic_name,
+            &r.deployment.vnic_descriptive_name(&self.endpoint),
+            &self.host_ifx,
+        );
+        #[cfg(not(target_os = "linux"))]
+        return self.create_native(r, vnic_name);
+    }
+
+    /// Create a vnic over the host interface.
+    #[cfg(not(target_os = "linux"))]
+    fn create_native(
+        &self,
+        r: &Runner,
+        vnic_name: String,
+    ) -> Result<(), Error> {
         let vnic = libnet::LinkHandle::Name(vnic_name.clone());
         let host_ifx = libnet::LinkHandle::Name(self.host_ifx.clone());
 
@@ -1758,9 +1928,18 @@ impl ExtLink {
         }
 
         let vnic_name = r.deployment.vnic_link_name(&self.endpoint);
-        let vnic = libnet::LinkHandle::Name(vnic_name.clone());
         info!(r.log, "destroying external link {}", &vnic_name);
-        libnet_retry(|| libnet::delete_link(&vnic, libnet::LinkFlags::Active))?;
+        #[cfg(target_os = "linux")]
+        linux::delete_link(&vnic_name).inspect_err(|e| {
+            error!(r.log, "failed to destroy external link {vnic_name}: {e}")
+        })?;
+        #[cfg(not(target_os = "linux"))]
+        {
+            let vnic = libnet::LinkHandle::Name(vnic_name.clone());
+            libnet_retry(|| {
+                libnet::delete_link(&vnic, libnet::LinkFlags::Active)
+            })?;
+        }
 
         Ok(())
     }
@@ -1952,6 +2131,7 @@ pub(crate) fn dataset() -> String {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn libnet_retry<F>(f: F) -> Result<(), Error>
 where
     F: Fn() -> Result<(), libnet::Error>,
