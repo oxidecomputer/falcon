@@ -1365,6 +1365,14 @@ impl Node {
 
         std::io::copy(&mut pb.wrap_read(source), &mut dst)
             .context("copy image to zfs vol")?;
+        // A Linux zvol node is buffered, and the snapshot below would miss
+        // whatever has not reached the volume
+        let dst = dst
+            .into_inner()
+            .map_err(|e| e.into_error())
+            .context("flush image to zfs vol")?;
+        dst.sync_all().context("sync zfs vol")?;
+        drop(dst);
 
         pb.finish();
 
