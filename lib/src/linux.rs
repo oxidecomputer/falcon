@@ -35,6 +35,10 @@ const TC_BIN: &str = "tc";
 const SYSCTL_BIN: &str = "sysctl";
 const UDEVADM_BIN: &str = "udevadm";
 
+/// MTU of the links between nodes. simnet takes jumbo frames, guests
+/// size NICs by the host link they are attached to.
+const NODE_LINK_MTU: &str = "9000";
+
 fn run(bin: &str, args: &[&str]) -> Result<(), Error> {
     let out = Command::new(bin)
         .args(args)
@@ -105,6 +109,7 @@ pub(crate) fn create_tap(
             .join(":");
         run(IP_BIN, &["link", "set", "dev", name, "address", &addr])?;
     }
+    run(IP_BIN, &["link", "set", "dev", name, "mtu", NODE_LINK_MTU])?;
     finish_link(name, alias)
 }
 
@@ -119,6 +124,9 @@ pub(crate) fn create_veth(
         IP_BIN,
         &["link", "add", a.0, "type", "veth", "peer", "name", b.0],
     )?;
+    for name in [a.0, b.0] {
+        run(IP_BIN, &["link", "set", "dev", name, "mtu", NODE_LINK_MTU])?;
+    }
     finish_link(a.0, a.1)?;
     finish_link(b.0, b.1)
 }
