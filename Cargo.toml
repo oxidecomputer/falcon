@@ -16,6 +16,9 @@ members = [
     "falcon-img",
     "examples/solo",
     "examples/duo",
+    "examples/linux-duo",
+    "examples/linux-npu",
+    "examples/linux-ext",
     "examples/duo-unit",
     "examples/helios-dev",
 ]

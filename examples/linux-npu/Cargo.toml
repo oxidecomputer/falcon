@@ -1,0 +1,8 @@
+[package]
+name = "linux-npu"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libfalcon = { path = "../../lib" }
+tokio.workspace = true
