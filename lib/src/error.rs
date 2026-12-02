@@ -21,8 +21,10 @@ pub enum Error {
     #[error("path: {0}")]
     PathError(String),
     #[error("netadm: {0}")]
+    #[cfg(not(target_os = "linux"))]
     Libnet(#[from] libnet::Error),
     #[error("libnet route error: {0}")]
+    #[cfg(not(target_os = "linux"))]
     LibnetRoute(#[from] libnet::route::Error),
     #[error("cli: {0}")]
     Cli(String),
