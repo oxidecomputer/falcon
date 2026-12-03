@@ -830,9 +830,34 @@ impl Runner {
 
         // destroy any zvol backed images
         let img_dir = format!("{}/topo/{}", self.dataset, self.deployment.name);
-        Command::new(ZFS_BIN)
-            .args(["destroy", "-r", img_dir.as_ref()])
-            .output()?;
+        // A killed node holds its disk open for a moment, and on Linux udev
+        // probes the volume as well. Only a busy dataset is worth a retry.
+        let mut tries = 0;
+        let destroyed = loop {
+            let destroy = Command::new(ZFS_BIN)
+                .args(["destroy", "-r", img_dir.as_ref()])
+                .output()?;
+            if destroy.status.success() {
+                break Ok(());
+            }
+            let stderr = String::from_utf8_lossy(&destroy.stderr);
+            // A deployment with no zvol backed disks has no dataset.
+            if stderr.contains("does not exist") {
+                break Ok(());
+            }
+            tries += 1;
+            if !stderr.contains("is busy") || tries == 40 {
+                break Err(Error::Zfs(format!(
+                    "zfs destroy -r {img_dir}: {}",
+                    stderr.trim()
+                )));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        };
+        if let Err(e) = destroyed {
+            error!(self.log, "failed to destroy node disks: {e}");
+            failed.get_or_insert(e);
+        }
 
         // destroy any file backed images
         let img_dir = format!("/var/falcon/dsk/{}", self.deployment.name);
