@@ -42,7 +42,7 @@ libc = "0.2"
 tokio = { version = "1.52.3", features = ["full"] }
 tokio-tungstenite = "0.21"
 futures = "0.3"
-clap = { version = "4.6.1", features = ["color", "derive", "env"] }
+clap = { version = "4.6.10", features = ["color", "derive", "env"] }
 tabwriter = { version = "1", features = ["ansi_formatting"] }
 colored = "3"
 rand = "0.10"
