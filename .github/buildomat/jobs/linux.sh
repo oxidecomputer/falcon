@@ -30,6 +30,11 @@ function digest {
     sha256sum "$1" | awk '{print $1}'
 }
 
+# libfalcon has code which is built only on a Linux host. The helios job
+# checks formatting.
+banner "check"
+cargo clippy --all -- --deny warnings
+
 banner "build"
 cargo build --release -p falcon-img
 
