@@ -2067,12 +2067,17 @@ pub(crate) async fn launch_vm(
         },
     };
 
+    #[cfg(target_os = "linux")]
+    let cpuid = linux::node_cpuid(log)?;
+    #[cfg(not(target_os = "linux"))]
+    let cpuid = None;
+
     let spec = InstanceSpec {
         board: Board {
             cpus: node.cores.into(),
             memory_mb: node.memory,
             chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
-            cpuid: None,
+            cpuid,
             cpu_topology: CpuTopology::legacy_single_thread_sockets(
                 node.cores.into(),
             ),

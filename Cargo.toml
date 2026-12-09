@@ -40,7 +40,8 @@ slog-term = "2.9"
 slog-async = "2.8"
 slog-envlogger = "2.2"
 toml = "0.9"
-propolis-client = { git = "https://github.com/oxidecomputer/propolis", rev = "17ceda509277d5324422771014e3064a34f7a3ae" }
+propolis-client = { git = "https://github.com/oxidecomputer/propolis", rev = "c9e3a431bf882afa542ff299884c813cf66780c3" }
+cpuid_utils = { git = "https://github.com/oxidecomputer/propolis", rev = "c9e3a431bf882afa542ff299884c813cf66780c3", features = ["instance-spec"] }
 libc = "0.2"
 tokio = { version = "1.52.3", features = ["full"] }
 tokio-tungstenite = "0.21"

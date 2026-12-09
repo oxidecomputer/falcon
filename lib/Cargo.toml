@@ -40,6 +40,9 @@ serde_json.workspace = true
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 libnet.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+cpuid_utils.workspace = true
+
 [dev-dependencies]
 camino-tempfile.workspace = true
 

@@ -54,6 +54,56 @@ fn run(bin: &str, args: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+/// The CPUID for a node which may run guests of its own under bhyve, as an
+/// Oxide sled does. It is the CPUID which KVM offers, with two changes.
+///
+/// Returns `None`, for propolis-server's default, if the host cannot give a
+/// node SVM.
+#[cfg(target_os = "linux")]
+pub(crate) fn node_cpuid(
+    log: &slog::Logger,
+) -> Result<Option<propolis_client::instance_spec::Cpuid>, Error> {
+    use anyhow::Context;
+    use cpuid_utils::host::CpuidSource;
+    use cpuid_utils::CpuidIdent;
+
+    const LEAF_EXT_FEATURES: u32 = 0x8000_0001;
+    const LEAF_SVM: u32 = 0x8000_000a;
+    const ECX_SVM: u32 = 1 << 2;
+    const ECX_PERFCTR_CORE: u32 = 1 << 23;
+    const EDX_DECODE_ASSISTS: u32 = 1 << 7;
+
+    let mut cpuid = cpuid_utils::host::query_complete(CpuidSource::KvmDefault)
+        .context("query KVM for the CPUID it offers a guest")?;
+
+    // KVM withholds DecodeAssists from guests but passes the host CPU's
+    // decode data through. bhyve needs it for string IO.
+    let host_svm = cpuid_utils::host::query(CpuidIdent::leaf(LEAF_SVM));
+    let offers_svm = cpuid
+        .get(CpuidIdent::leaf(LEAF_EXT_FEATURES))
+        .is_some_and(|ext| ext.ecx & ECX_SVM != 0);
+    let svm = cpuid
+        .get_mut(CpuidIdent::leaf(LEAF_SVM))
+        .filter(|_| offers_svm && host_svm.edx & EDX_DECODE_ASSISTS != 0);
+    let Some(svm) = svm else {
+        slog::warn!(
+            log,
+            "this host cannot give a node SVM with DecodeAssists, so a node \
+             cannot run guests of its own"
+        );
+        return Ok(None);
+    };
+    svm.edx |= EDX_DECODE_ASSISTS;
+
+    // A nested hypervisor swaps the extended counters on every guest entry,
+    // at one exit per access.
+    if let Some(ext) = cpuid.get_mut(CpuidIdent::leaf(LEAF_EXT_FEATURES)) {
+        ext.ecx &= !ECX_PERFCTR_CORE;
+    }
+
+    Ok(Some(cpuid.into_instance_spec_cpuid()))
+}
+
 /// Derive an interface name which fits Linux's limit from a descriptive one.
 pub(crate) fn link_name(descriptive: &str) -> String {
     let hash = Sha256::digest(descriptive.as_bytes());
