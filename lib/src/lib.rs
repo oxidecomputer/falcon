@@ -28,7 +28,7 @@ use oxnet::{IpNet, Ipv4Net};
 use propolis::ensure_propolis_binary;
 pub use propolis_client::instance_spec::SmbiosType1Input;
 use propolis_client::instance_spec::{
-    Board, BootOrderEntry, BootSettings, Chipset, Component,
+    Board, BootOrderEntry, BootSettings, Chipset, Component, CpuTopology,
     DlpiNetworkBackend, FileStorageBackend, I440Fx, InstanceMetadata,
     InstanceSpec, P9fs, PciPath, SerialPort, SerialPortNumber, SoftNpuP9,
     SoftNpuPciPort, SoftNpuPort, SpecKey, VirtioDisk, VirtioNetworkBackend,
@@ -1857,10 +1857,13 @@ pub(crate) async fn launch_vm(
 
     let spec = InstanceSpec {
         board: Board {
-            cpus: node.cores,
+            cpus: node.cores.into(),
             memory_mb: node.memory,
             chipset: Chipset::I440Fx(I440Fx { enable_pcie: false }),
             cpuid: None,
+            cpu_topology: CpuTopology::legacy_single_thread_sockets(
+                node.cores.into(),
+            ),
             guest_hv_interface:
                 propolis_client::instance_spec::GuestHypervisorInterface::Bhyve,
         },
