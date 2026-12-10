@@ -28,8 +28,13 @@ pub const NO_IMG_DISCOVERY_ENV: &str = "FALCON_NO_IMG_DISCOVERY";
 
 const FALCON_ASSETS_URL: &str =
     "https://oxide-falcon-assets.s3.us-west-2.amazonaws.com";
+/// The buildomat series that has the propolis-server for this host OS.
+#[cfg(not(target_os = "linux"))]
 const PROPOLIS_URL: &str =
     "https://buildomat.eng.oxide.computer/public/file/oxidecomputer/propolis/falcon";
+#[cfg(target_os = "linux")]
+const PROPOLIS_URL: &str =
+    "https://buildomat.eng.oxide.computer/public/file/oxidecomputer/propolis/falcon-linux";
 
 /// Service name and API version expected from the discovery endpoint. These
 /// must match the `falcon-img` crate.

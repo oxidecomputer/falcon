@@ -25,7 +25,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use error::Error;
 use futures::future::join_all;
 use futures::StreamExt;
-use imgsrv::{Assets, ImgServerConfig};
+use imgsrv::{AssetSource, Assets, ImgServerConfig};
 use indicatif::{ProgressBar, ProgressStyle};
 use ovmf::ensure_ovmf_fd;
 #[cfg(not(target_os = "linux"))]
@@ -683,19 +683,18 @@ impl Runner {
         // We need to ensure the propolis-server binary is present and valid unless
         // the user has explicitly pointed to a binary, then they are responsible.
         if self.custom_propolis_binary.is_none() {
-            if cfg!(target_os = "linux") {
-                // The published propolis-server is built for illumos
-                return Err(Error::Exec(
-                    "a propolis-server built for Linux must be supplied \
-                     with set_propolis_binary"
-                        .into(),
-                ));
-            }
+            // An image server has only the propolis-server that is built
+            // for illumos. A Linux host downloads from upstream.
+            let source = if cfg!(target_os = "linux") {
+                &AssetSource::Upstream
+            } else {
+                assets.source().await?
+            };
             ensure_propolis_binary(
                 // Tied to cargo dependency, see build.rs for details.
                 PROPOLIS_REV,
                 propolis_binary,
-                assets.source().await?,
+                source,
                 &self.log,
             )
             .await?;
