@@ -1287,7 +1287,12 @@ impl Node {
                     );
 
                     self.components.insert(
-                        SpecKey::Name(format!("softnpu{softnpu_index}-port")),
+                        // Propolis orders SoftNPU ports by this key as a
+                        // string. The index is zero padded so that string
+                        // order is port order for more than ten ports.
+                        SpecKey::Name(format!(
+                            "softnpu{softnpu_index:03}-port"
+                        )),
                         Component::SoftNpuPort(SoftNpuPort {
                             link_name: format!("softnpu{softnpu_index}"),
                             backend_id: SpecKey::Name(backend_id.to_string()),
