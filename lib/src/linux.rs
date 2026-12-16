@@ -157,6 +157,11 @@ pub(crate) fn create_tap(
             .map(|b| format!("{b:02x}"))
             .collect::<Vec<_>>()
             .join(":");
+        // udev handles each new link after it appears, and systemd's default
+        // policy has udev assign the link a MAC address then. Wait for udev
+        // to finish with the tap before setting the address, or udev can
+        // replace it.
+        run(UDEVADM_BIN, &["settle"])?;
         run(IP_BIN, &["link", "set", "dev", name, "address", &addr])?;
     }
     run(IP_BIN, &["link", "set", "dev", name, "mtu", NODE_LINK_MTU])?;
