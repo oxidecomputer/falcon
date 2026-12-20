@@ -2086,7 +2086,9 @@ pub(crate) async fn launch_vm(
                 node.cores.into(),
             ),
             guest_hv_interface:
-                propolis_client::instance_spec::GuestHypervisorInterface::Bhyve,
+                propolis_client::instance_spec::GuestHypervisorInterface::Bhyve {
+                    features: Default::default(),
+                },
         },
         components: if let Some(components) = components {
             components
